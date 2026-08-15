@@ -25,6 +25,7 @@
 #include "hardware/gpio.h"
 #include "hardware/flash.h"    /* per-slot save in flash */
 #include "hardware/regs/addressmap.h"  /* XIP_BASE */
+#include <stdio.h>     /* snprintf — the THUMBYONE_SLOT_MODE save path */
 #include <string.h>
 
 /* USB-CDC control/debug channel (os/device/mote_usb.c). Declared here rather

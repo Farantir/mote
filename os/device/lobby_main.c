@@ -12,6 +12,7 @@
 #include "mote_catalog.h"
 #include "thumbyone_handoff.h"
 #include "thumbyone_fs.h"
+#include "thumbyone_led.h"   /* thumbyone_slot_init_brightness_and_led */
 #include "thumbyone_disk.h"   /* thumbyone_disk_read — for the FAT-chain contiguity walk */
 #include "ff.h"
 #include "slot_layout.h"     /* slot enums (THUMBYONE_COMMON_INCLUDE) + THUMBYONE_FAT_OFFSET */

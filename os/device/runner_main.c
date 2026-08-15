@@ -16,6 +16,7 @@
 #include "mote_font.h"
 #include "thumbyone_handoff.h"
 #include "thumbyone_fs.h"
+#include "thumbyone_led.h"   /* thumbyone_slot_init_brightness_and_led */
 #include "ff.h"
 #include "slot_layout.h"     /* THUMBYONE_FAT_OFFSET */
 #include <string.h>
