@@ -124,7 +124,28 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid) {
 static int s_launch_req = -1;
 int mote_usb_take_launch(void) { int r = s_launch_req; s_launch_req = -1; return r; }
 
-static void cdc_say(const char *s) { tud_cdc_write(s, strlen(s)); tud_cdc_write_flush(); }
+/* Write a protocol reply, draining to the host as we go.
+ *
+ * tud_cdc_write() only fills the TX FIFO: it returns short once that is full
+ * and the remainder is silently DROPPED. Nothing pumps tud_task() inside a
+ * command handler, so any reply longer than the FIFO lost its tail — a LIST of
+ * a dozen games stopped mid-line and never sent its terminating "OK", leaving
+ * the host with a truncated catalog (and Studio's gallery treating the games it
+ * never heard about as not installed).
+ *
+ * Bounded by a deadline, and by the host still being attached, so a host that
+ * stops reading cannot wedge the frame here. */
+static void cdc_say(const char *s) {
+    uint32_t n = (uint32_t)strlen(s), off = 0;
+    uint32_t deadline = to_ms_since_boot(get_absolute_time()) + 250u;
+    while (off < n) {
+        off += tud_cdc_write(s + off, n - off);
+        tud_cdc_write_flush();
+        if (off >= n) break;
+        if (!tud_cdc_connected() || to_ms_since_boot(get_absolute_time()) > deadline) break;
+        tud_task();   /* push the FIFO out to the host, then carry on */
+    }
+}
 
 #if MOTE_USB_GATED
 static int s_logs_on = 0, s_usb_inited = 0;
