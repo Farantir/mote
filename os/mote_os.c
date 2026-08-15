@@ -32,8 +32,15 @@ static bool           s_exit_req;
  * the host is unconstrained) — gives ThumbyCraft the ~5 KB of arena spare its save
  * thumbnail capture needs on top of the 272 KB world+zbuf. The SRAM-tight standalone
  * OS keeps 272 KB. */
+/* ...except the runner no longer has that headroom: at 277 KB it overflows its
+ * RAM region by 200 bytes ("os_memmap.ld:232 cannot move location counter
+ * backwards, from 2005e8c8 to 2005e800"). 276 KB is the largest that links, so
+ * take exactly the 1 KB needed — ThumbyCraft keeps ~4 KB of spare rather than
+ * ~5. The host is not memory-constrained and keeps the full 277 KB. */
 #if defined(MOTE_DEVICE) && !defined(THUMBYONE_SLOT_MODE)
 #define MOTE_ARENA_SIZE (272 * 1024)
+#elif defined(MOTE_DEVICE)
+#define MOTE_ARENA_SIZE (276 * 1024)
 #else
 #define MOTE_ARENA_SIZE (277 * 1024)
 #endif
