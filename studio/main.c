@@ -5195,7 +5195,7 @@ static void anim_down(int mx,int my){ an_ensure(); AClip*c=&g_an_clip[g_an_cur];
     if(ANHIT(g_an_spp)){ g_an_speed+=0.25f; if(g_an_speed>4)g_an_speed=4; return; } }
 
 /* ================= device / USB panel ================= */
-static SDL_Rect g_dvb[6]; static const char *DVB_L[6]={ "Ping","List Games","Push","Push & Launch","Stream Logs","Wipe Store" };
+static SDL_Rect g_dvb[7]; static const char *DVB_L[7]={ "Ping","List Games","Push","Push & Launch","Stream Logs","Remove Game","Wipe Store" };
 
 /* --- LAN link (studio/link_net): host/join a peer Studio; optionally BRIDGE a
  * USB-connected Thumby's 2P-link bytes over it so two real devices play across
@@ -5769,6 +5769,7 @@ static volatile int g_gal_state;      /* 0 never · 1 loading · 2 loaded · 3 e
 static volatile int g_gal_busy;       /* a refresh or install is in flight */
 static volatile int g_gal_thumbs;     /* thumbnail loader running */
 static char         g_gal_inst_id[GAL_IDLEN];   /* id being installed, or "" */
+static SDL_Rect     g_gal_rm[GAL_MAX];          /* per-card Remove hitbox (installed games) */
 static int          g_gal_scroll;
 static MoteCatEntry g_cat[GAL_MAX]; static int g_ncat, g_dev_abi;
 static SDL_Rect     g_gal_refresh_r, g_gal_retry_r, g_gal_act[GAL_MAX];
@@ -5830,6 +5831,22 @@ static int gal_install_thread(void*a){ int idx=(int)(intptr_t)a; GalGame *g=&g_g
     gallery_diff(&g_gal,g_dev_abi,gal_dev_ver,NULL);
     g_gal_inst_id[0]=0; g_gal_busy=0; return 0;
 }
+static int gal_remove_thread(void*a){ int idx=(int)(intptr_t)a; GalGame *g=&g_gal.g[idx];
+    char base[64],fn[80],m[160];
+    snprintf(m,sizeof m,"$ gallery: remove %s",g->name); log_add(""); log_add(m);
+    gal_base(g->file,base,sizeof base);
+    { char sb[64]; mc_sanitize(base,sb,sizeof sb); if(sb[0]) snprintf(base,sizeof base,"%s",sb); }
+    snprintf(fn,sizeof fn,"%s.mote",base);
+    proxy_yield();
+    mote_dev_remove(fn,log_add);
+    g_ncat=mote_dev_catalog(g_cat,GAL_MAX,&g_dev_abi); if(g_ncat<0)g_ncat=0;
+    proxy_resume();
+    gallery_diff(&g_gal,g_dev_abi,gal_dev_ver,NULL);
+    g_gal_inst_id[0]=0; g_gal_busy=0; return 0;
+}
+static void gal_remove(int idx){ if(g_gal_busy||idx<0||idx>=g_gal.n)return; g_gal_busy=1;
+    snprintf(g_gal_inst_id,sizeof g_gal_inst_id,"%s",g_gal.g[idx].id);
+    SDL_CreateThread(gal_remove_thread,"galrm",(void*)(intptr_t)idx); }
 static void gal_install(int idx){ if(g_gal_busy||idx<0||idx>=g_gal.n)return; g_gal_busy=1;
     snprintf(g_gal_inst_id,sizeof g_gal_inst_id,"%s",g_gal.g[idx].id);
     SDL_CreateThread(gal_install_thread,"galinst",(void*)(intptr_t)idx); }
@@ -5903,18 +5920,39 @@ static void draw_gallery(SDL_Renderer*R,int ox,int oy,int w,int h){
         int hot=act&&!g_gal_busy&&hit(mx,my,bx,by,bw,24);
         rrect(R,bx,by,bw,24,4,hot?C_BTNHI:ac);
         text(R,al,bx+12,by+7,1,(g->state==GAL_INSTALLED||g->state==GAL_INCOMPATIBLE||installing)?C_DIM:C_TXT,ac);
+        int leftx=bx;                       /* leftmost pixel the action row has used */
         if(g->state==GAL_UPDATE && !installing){ char uv[24]; snprintf(uv,sizeof uv,"%s>%s",g->installed_version,g->version);
-            text(R,uv,bx-textw(R,uv,1)-10,by+7,1,(Col){150,160,180},(Col){26,29,38}); }
+            int uw=textw(R,uv,1);
+            text(R,uv,bx-uw-10,by+7,1,(Col){150,160,180},(Col){26,29,38}); leftx=bx-uw-10; }
         if(act&&!g_gal_busy) g_gal_act[i]=(SDL_Rect){bx,by,bw,24};
+        /* Uninstall: shown for ANY game that is on the device, up to date or
+         * not. installed_version is the honest test -- gallery_diff() clears it
+         * when the game is absent and fills it when present, so this also
+         * catches an installed game whose card reads "Needs firmware".
+         * Placed left of the version diff when there is one, so the two never
+         * overlap on an out-of-date card. */
+        g_gal_rm[i]=(SDL_Rect){0,0,0,0};
+        if(!installing && !g_gal_busy && g->installed_version[0]){
+            const char *rl="Remove"; int rw=textw(R,rl,1)+20;
+            int rx2=leftx-rw-8, ry2=by;
+            if(rx2>cx+8){
+                int rhot=hit(mx,my,rx2,ry2,rw,24);
+                rrect(R,rx2,ry2,rw,24,4,rhot?(Col){110,60,60}:(Col){64,42,42});
+                text(R,rl,rx2+10,ry2+7,1,rhot?C_TXT:(Col){200,170,170},(Col){64,42,42});
+                g_gal_rm[i]=(SDL_Rect){rx2,ry2,rw,24};
+            }
+        }
     }
     SDL_RenderSetClipRect(R,NULL);
 }
 static void gal_click(int mx,int my){
     if(hit(mx,my,g_gal_refresh_r.x,g_gal_refresh_r.y,g_gal_refresh_r.w,g_gal_refresh_r.h)){ gal_refresh(); return; }
     if(g_gal_state==3 && hit(mx,my,g_gal_retry_r.x,g_gal_retry_r.y,g_gal_retry_r.w,g_gal_retry_r.h)){ gal_refresh(); return; }
-    if(g_gal_state==2 && !g_gal_busy) for(int i=0;i<g_gal.n;i++)
+    if(g_gal_state==2 && !g_gal_busy) for(int i=0;i<g_gal.n;i++){
+        if(g_gal_rm[i].w && hit(mx,my,g_gal_rm[i].x,g_gal_rm[i].y,g_gal_rm[i].w,g_gal_rm[i].h)){
+            gal_remove(i); return; }
         if(hit(mx,my,g_gal_act[i].x,g_gal_act[i].y,g_gal_act[i].w,g_gal_act[i].h)){
-            int s=g_gal.g[i].state; if(s==GAL_NONE||s==GAL_UPDATE) gal_install(i); return; }
+            int s=g_gal.g[i].state; if(s==GAL_NONE||s==GAL_UPDATE) gal_install(i); return; } }
 }
 
 /* ===== on-device gallery service — answer the handheld's MN1 G-requests =====
@@ -5967,11 +6005,13 @@ static void gal_serve_fetch(void*h,unsigned idx){
 
 static void draw_devpanel(SDL_Renderer*R,int ox,int oy,int w){ int mx,my; SDL_GetMouseState(&mx,&my); (void)w;
     text(R,"DEVICE  (USB-CDC, VID:PID CAFE:4D01)",ox,oy,SC_TITLE,C_TITLE,C_DOCK);
-    int x=ox,y=oy+24; int ic[6]={IC_PLAY,IC_FOLDER,IC_UPLOAD,IC_PLAY,IC_CODE,IC_ERASER};
-    static const char*DVB_T[6]={ "Check the device answers over USB","List the games installed on the device",
+    int x=ox,y=oy+24; int ic[7]={IC_PLAY,IC_FOLDER,IC_UPLOAD,IC_PLAY,IC_CODE,IC_ERASER,IC_ERASER};
+    static const char*DVB_T[7]={ "Check the device answers over USB","List the games installed on the device",
         "Build the device .mote + copy it over","Push, then boot straight into the game",
-        "Stream the device's logs into the Console for a few seconds","Erase every pushed game from the device store" };
-    for(int i=0;i<6;i++){ int bw=textw(R,DVB_L[i],1)+46; g_dvb[i]=(SDL_Rect){x,y,bw,28};
+        "Stream the device's logs into the Console for a few seconds",
+        "Uninstall the SELECTED game from the device (frees its flash for the next push)",
+        "Erase every pushed game from the device store" };
+    for(int i=0;i<7;i++){ int bw=textw(R,DVB_L[i],1)+46; g_dvb[i]=(SDL_Rect){x,y,bw,28};
         rrect(R,x,y,bw,28,4,hit(mx,my,x,y,bw,28)?C_BTNHI:C_BTN); icon(R,ic[i],x+10,y+7,14,C_TXT); text(R,DVB_L[i],x+30,y+8,1,C_TXT,C_BTN);
         tip(g_dvb[i],mx,my,DVB_T[i]); x+=bw+8; if(x>ox+w-160){ x=ox; y+=34; } }
     text(R,"Output streams into the CONSOLE tab.",ox,y+40,1,C_DIM,C_DOCK);
@@ -6054,18 +6094,26 @@ static void draw_devpanel(SDL_Renderer*R,int ox,int oy,int w){ int mx,my; SDL_Ge
         char row[48]; snprintf(row,sizeof row,"> %s",g_browse[i]); text(R,row,ox+6,ry+3,1,C_TXT,C_BTN); } }
 /* native device ops (no Python) run on a worker thread, logging into the Console */
 static int g_devop; static volatile int g_devstop;
+static char g_devrm[80];   /* game name for op 6 (remove), set before dev_run */
 static int dev_thread(void*a){ (void)a;
     proxy_yield();                       /* free the USB port from the auto-proxy */
     switch(g_devop){ case 0: log_add(""); log_add("$ ping");  mote_dev_ping(log_add); break;
         case 1: log_add(""); log_add("$ list");  mote_dev_list(log_add); break;
         case 4: log_add(""); log_add("$ logs (6s)"); g_devstop=0; mote_dev_logs(6,log_add,&g_devstop); log_add("(log stream ended)"); break;
-        case 5: log_add(""); log_add("$ wipe");  mote_dev_wipe(log_add); break; }
+        case 5: log_add(""); log_add("$ wipe");  mote_dev_wipe(log_add); break;
+        case 6: { char m[120]; snprintf(m,sizeof m,"$ rm %s",g_devrm); log_add(""); log_add(m);
+                  if(mote_dev_remove(g_devrm,log_add)==0){
+                      g_ncat=mote_dev_catalog(g_cat,GAL_MAX,&g_dev_abi); if(g_ncat<0)g_ncat=0;
+                      gallery_diff(&g_gal,g_dev_abi,gal_dev_ver,NULL); }
+                  break; } }
     proxy_resume(); return 0; }
 static void dev_run(int op){ g_devop=op; g_tab=TAB_CONSOLE; SDL_CreateThread(dev_thread,"dev",NULL); }
-static void dev_click(int mx,int my){ for(int i=0;i<6;i++)if(hit(mx,my,g_dvb[i].x,g_dvb[i].y,g_dvb[i].w,g_dvb[i].h)){
+static void dev_click(int mx,int my){ for(int i=0;i<7;i++)if(hit(mx,my,g_dvb[i].x,g_dvb[i].y,g_dvb[i].w,g_dvb[i].h)){
     if(g_bridge_on){ log_add("device is bridging the LAN link - Stop Link first"); g_tab=TAB_CONSOLE; return; }
     char dir[260]="."; if(g_sel>=0)snprintf(dir,sizeof dir,"%.250s",g_games[g_sel].dir); char c[600]; g_tab=TAB_CONSOLE;
-    if(i==0)dev_run(0); else if(i==1)dev_run(1); else if(i==4)dev_run(4); else if(i==5)dev_run(5);
+    if(i==0)dev_run(0); else if(i==1)dev_run(1); else if(i==4)dev_run(4); else if(i==6)dev_run(5);
+    else if(i==5){ if(g_sel<0){ log_add("select a game in the library first"); return; }
+                   mc_filename(g_games[g_sel].dir,g_devrm,sizeof g_devrm); dev_run(6); }
     else if(i==2)njob(3,dir); else if(i==3)njob(4,dir); return; }
     for(int i=0;i<5;i++)if(hit(mx,my,g_lkb[i].x,g_lkb[i].y,g_lkb[i].w,g_lkb[i].h)){
         if(i==0){ link_net_host(); log_add("link: hosting on the LAN (tcp 42450)"); }

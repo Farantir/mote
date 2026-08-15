@@ -35,6 +35,12 @@ int  mote_store_begin(const char *name, uint32_t size);
 void mote_store_write(const uint8_t *data, uint32_t n);
 int  mote_store_end(void);
 
+/* Drop a game from the store. Its flash extent becomes reusable by a later
+ * add/begin (the image itself is left on flash and erased lazily when the space
+ * is next claimed, so this costs exactly one catalog rewrite). Returns 0, or
+ * -1 if no game of that name is installed. */
+int  mote_store_remove(const char *name);
+
 void mote_store_wipe(void);
 
 #endif /* MOTE_STORE_H */

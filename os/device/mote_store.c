@@ -11,6 +11,9 @@
 #error "mote_store.c uses a hardcoded flash base (0x80000) and must never build into a ThumbyOne slot — the lobby's FAT-backed /mote store is used there."
 #endif
 #include "mote_store.h"
+/* MOTE_STORE_TEST: os/device/test_store_alloc.c compiles this file on the host
+ * against a simulated flash, and supplies these itself. Nothing else changes. */
+#ifndef MOTE_STORE_TEST
 #include "mote_xip.h"
 
 #include "pico/stdlib.h"
@@ -18,6 +21,7 @@
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "hardware/regs/addressmap.h"   /* XIP_BASE */
+#endif
 #include <string.h>
 
 #define STORE_OFF    0x80000u           /* 512 KB into flash */
@@ -66,6 +70,60 @@ int mote_store_find(const char *name) {
     return -1;
 }
 
+static inline uint32_t aligned_up(uint32_t n) { return (n + BLOCK - 1) & ~(BLOCK - 1); }
+
+/* Lowest offset that can hold `need` (already 4 KB-aligned) bytes.
+ *
+ * The store used to be strictly append-only: add/begin both took g_cat.next_free
+ * and next_free only ever grew. Re-pushing a game therefore orphaned its old
+ * image and leaked its space, so a development loop filled the store after a few
+ * dozen pushes with no way to reclaim anything short of a full wipe.
+ *
+ * Rather than compact (which has to rewrite live images in place — a power cut
+ * mid-copy corrupts whatever was being moved, and that is a bad trade for a
+ * handheld on a LiPo), derive the free gaps from the catalog: every 4 KB between
+ * the first game and the high-water mark that no live entry covers is reusable.
+ * Nothing moves, and the only flash write any of this costs is the catalog block.
+ *
+ * Every live entry counts as used, INCLUDING one being replaced by this very
+ * write. That deliberately places a replacement somewhere else, so an
+ * interrupted push still leaves the previous copy of that game intact — the old
+ * append-only code got that property for free and it is worth keeping. The old
+ * extent becomes reusable the moment the catalog commits the new offset.
+ *
+ * O(n^2) in the entry count, n <= STORE_MAX (56), and allocates nothing: this
+ * runs on core0's 4 KB stack from the USB task.
+ *
+ * Returns the offset, or 0 when the store is full (0 is never valid — games
+ * start at STORE_OFF + BLOCK). */
+static uint32_t store_alloc(uint32_t need) {
+    uint32_t cur = STORE_OFF + BLOCK;              /* games start after the catalog */
+    for (;;) {
+        uint32_t bump = 0;                         /* highest end among overlappers */
+        for (int i = 0; i < (int)g_cat.count; i++) {
+            uint32_t o = g_cat.e[i].offset;
+            uint32_t e = o + aligned_up(g_cat.e[i].size);
+            if (o < cur + need && e > cur && e > bump) bump = e;
+        }
+        if (!bump) break;                          /* [cur, cur+need) is clear */
+        cur = bump;                                /* strictly increases -> terminates */
+        if (cur + need > FLASH_TOTAL) return 0;
+    }
+    return (cur + need <= FLASH_TOTAL) ? cur : 0;
+}
+
+/* next_free is now a high-water mark rather than a bump pointer: recompute it
+ * from the live entries so that removing the topmost game actually hands its
+ * space back instead of stranding it above the mark. */
+static void recalc_next_free(void) {
+    uint32_t hi = STORE_OFF + BLOCK;
+    for (int i = 0; i < (int)g_cat.count; i++) {
+        uint32_t e = g_cat.e[i].offset + aligned_up(g_cat.e[i].size);
+        if (e > hi) hi = e;
+    }
+    g_cat.next_free = hi;
+}
+
 /* Erase the aligned region then program `size` bytes at flash offset `off`.
  * IRQ-off only for the minimum window; pumps USB between program chunks. */
 static void flash_erase_region(uint32_t off, uint32_t aligned) {
@@ -111,9 +169,9 @@ static void write_catalog(void) {
 
 int mote_store_add(const char *name, const uint8_t *data, uint32_t size) {
     if (size == 0 || size > GAME_MAX) return -1;
-    uint32_t aligned = (size + BLOCK - 1) & ~(BLOCK - 1);
-    uint32_t off = g_cat.next_free;
-    if (off + aligned > FLASH_TOTAL) return -2;          /* store full */
+    uint32_t aligned = aligned_up(size);
+    uint32_t off = store_alloc(aligned);
+    if (off == 0) return -2;                             /* store full */
 
     int idx = mote_store_find(name);
     if (idx < 0) {
@@ -127,7 +185,21 @@ int mote_store_add(const char *name, const uint8_t *data, uint32_t size) {
     strncpy(g_cat.e[idx].name, name, MOTE_STORE_NAME_MAX - 1);
     g_cat.e[idx].offset = off;
     g_cat.e[idx].size   = size;
-    g_cat.next_free     = off + aligned;
+    recalc_next_free();
+    write_catalog();
+    return 0;
+}
+
+int mote_store_remove(const char *name) {
+    int idx = mote_store_find(name);
+    if (idx < 0) return -1;
+    /* Drop the entry only. The image stays on flash, unreferenced; store_alloc
+     * will hand its space out again and the write path erases each sector just
+     * before programming it, so removing costs one catalog rewrite and no erase. */
+    for (int i = idx; i + 1 < (int)g_cat.count; i++) g_cat.e[i] = g_cat.e[i + 1];
+    g_cat.count--;
+    memset(&g_cat.e[g_cat.count], 0, sizeof g_cat.e[0]);
+    recalc_next_free();
     write_catalog();
     return 0;
 }
@@ -146,9 +218,9 @@ static uint32_t s_page_len;
 
 int mote_store_begin(const char *name, uint32_t size) {
     if (size == 0 || size > GAME_MAX) return -1;
-    uint32_t aligned = (size + BLOCK - 1) & ~(BLOCK - 1);
-    uint32_t off = g_cat.next_free;
-    if (off + aligned > FLASH_TOTAL) return -2;
+    uint32_t aligned = aligned_up(size);
+    uint32_t off = store_alloc(aligned);
+    if (off == 0) return -2;
     /* NB: no erase here — erasing the whole (possibly 500KB+) slot would blow
      * past the host's READY timeout. Each 4KB sector is erased lazily, just
      * before its page is programmed (pages are 4KB-aligned -> 1 page = 1
@@ -194,7 +266,7 @@ int mote_store_end(void) {
     strncpy(g_cat.e[idx].name, s_wr.name, MOTE_STORE_NAME_MAX - 1);
     g_cat.e[idx].offset = s_wr.base;
     g_cat.e[idx].size   = s_wr.size;
-    g_cat.next_free     = s_wr.base + ((s_wr.size + BLOCK - 1) & ~(BLOCK - 1));
+    recalc_next_free();
     write_catalog();
     return 0;
 }

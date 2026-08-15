@@ -7,6 +7,8 @@
  *
  *   PING            -> "MOTE <proto>\n"          (handshake)
  *   LIST            -> "<idx> <name>\n" * N, "OK\n"
+ *   DEL <name>      -> "OK\n" | "ERR notfound\n" (uninstall one game)
+ *   WIPE            -> "OK\n"                    (uninstall everything)
  *   (2c-2: PUT <name> <size> <crc> + data; LAUNCH <idx>; LOG stream)
  */
 #include "mote_usb.h"
@@ -252,6 +254,14 @@ static void handle_line(const char *cmd) {
          * ATRANS XIP map; no special placement needed. */
         s_put_open = 1; s_put_size = size; s_put_got = 0; s_rx_active = 1;
         cdc_say("READY\n");
+    } else if (sscanf(cmd, "DEL %39s", name) == 1) {
+        /* Same bare-name-or-.mote rule as PUT, so `mote rm foo` undoes
+         * `mote push foo` whichever spelling the caller uses. */
+        size_t ln = strlen(name);
+        int has_ext = ln > 5 && strcmp(name + ln - 5, ".mote") == 0;
+        char fname[48]; snprintf(fname, sizeof fname, "%s%s", name, has_ext ? "" : ".mote");
+        char path[80]; snprintf(path, sizeof path, "%s/%s", MOTE_DIR, fname);
+        cdc_say(f_unlink(path) == FR_OK ? "OK\n" : "ERR notfound\n");
     } else if (cmd[0]) {
         cdc_say("ERR unknown\n");
     }
@@ -311,6 +321,8 @@ static void handle_line(const char *cmd) {
     } else if (sscanf(cmd, "LAUNCH %19s", name) == 1) {
         int idx = mote_store_find(name);
         if (idx >= 0) { s_launch_req = idx; cdc_say("OK\n"); } else cdc_say("ERR notfound\n");
+    } else if (sscanf(cmd, "DEL %19s", name) == 1) {
+        cdc_say(mote_store_remove(name) == 0 ? "OK\n" : "ERR notfound\n");
     } else if (strcmp(cmd, "WIPE") == 0) {
         mote_store_wipe(); cdc_say("OK\n");
     } else if (cmd[0]) {

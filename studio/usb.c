@@ -161,6 +161,13 @@ int mote_dev_push(const char *path,const char *name,int launch,mote_log_fn log){
         char m[112]; snprintf(m,sizeof m,"launch: %s",r); log(m); }
     ser_close(h); free(data); return 0; }
 
+int mote_dev_remove(const char *name,mote_log_fn log){ shandle h=ser_open(); if(h==SBAD){ log("no Mote device found"); return -1; }
+    char cmd[80]; snprintf(cmd,sizeof cmd,"DEL %s\n",name); ser_write(h,cmd,(int)strlen(cmd));
+    char r[80]; ser_readline(h,r,sizeof r,3000); ser_close(h);
+    int ok=(strncmp(r,"OK",2)==0);
+    char m[128]; snprintf(m,sizeof m,"remove %s: %s",name,r[0]?r:"no reply"); log(m);
+    return ok?0:-1; }
+
 int mote_dev_wipe(mote_log_fn log){ shandle h=ser_open(); if(h==SBAD){ log("no Mote device found"); return -1; }
     ser_write(h,"WIPE\n",5); char r[80]; ser_readline(h,r,sizeof r,3000); ser_close(h);
     char m[96]; snprintf(m,sizeof m,"wipe: %s",r); log(m); return 0; }

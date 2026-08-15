@@ -4,6 +4,7 @@
  * Finds the board by VID:PID CAFE:4D01 and speaks the framed text protocol:
  *   PING  -> "MOTE <proto>"      LIST -> names... "OK"
  *   PUT <name> <size>\n -> "READY", <size> bytes, "OK"
+ *   DEL <name>\n -> "OK" | "ERR notfound"
  *   LAUNCH <name>\n / WIPE\n -> reply       (device also streams LOG lines)
  */
 #ifndef MOTE_USB_H
@@ -23,6 +24,9 @@ int  mote_dev_list(mote_log_fn log);
 typedef struct { char name[48]; char version[16]; } MoteCatEntry;
 int  mote_dev_catalog(MoteCatEntry *out, int max, int *dev_abi);
 int  mote_dev_push(const char *mote_path, const char *name, int launch, mote_log_fn log);
+/* Uninstall one game by the name LIST reports. 0 on success, <0 if the device
+ * is absent or has no such game. */
+int  mote_dev_remove(const char *name, mote_log_fn log);
 int  mote_dev_wipe(mote_log_fn log);
 int  mote_dev_logs(int seconds, mote_log_fn log, volatile int *stop);   /* stream until seconds elapse or *stop */
 
