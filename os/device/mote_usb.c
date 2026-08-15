@@ -292,16 +292,53 @@ void mote_usb_task(void) {
 /* ---------- backend: store-backed (standalone) — original behavior ------- */
 #else
 #include "mote_store.h"
+#include "mote_module.h"                /* MoteModuleHeader / MOTE_MODULE_VADDR */
+#include "hardware/regs/addressmap.h"   /* XIP_BASE */
 static int  s_rx_active;
 static uint32_t s_put_size, s_put_got;
+/* Read a pushed game's embedded version + ABI straight out of the XIP-mapped
+ * image — the same trick the launcher uses for the icon (store_icon() in
+ * os_main.c), and no file I/O since the store is memory-mapped.
+ *
+ * Without this, LIST reported only "<idx> <name>", so the host's catalog parser
+ * ("%*d %63s %15s") never found a version token and fell back to "0" for every
+ * game. Studio's gallery then diffed 0 against the published version, showed
+ * every card as an update forever, and installing changed nothing because the
+ * next LIST still said 0.
+ *
+ * Defaults to "0" for modules built before ABI v46 added the field, which is
+ * exactly what the gallery treats as unversioned. */
+static void store_read_meta(uint32_t image_off, uint32_t image_size,
+                            char *ver, int vn, int *abi) {
+    ver[0] = '0'; ver[1] = 0; if (abi) *abi = 0;
+    const MoteModuleHeader *h =
+        (const MoteModuleHeader *)(uintptr_t)(XIP_BASE + image_off);
+    if (h->magic != MOTE_MODULE_MAGIC) return;
+    if (abi) *abi = (int)h->abi_version;
+    if (h->abi_version < 46u || h->version_vaddr == 0) return;
+    /* Bound the offset against the image: a corrupt header must not send us
+     * reading off into some other game's flash (the FAT path gets this from
+     * f_lseek failing; here the whole chip is addressable). */
+    uint32_t voff = h->version_vaddr - MOTE_MODULE_VADDR;
+    if (h->version_vaddr < MOTE_MODULE_VADDR || voff >= image_size) return;
+    const char *v = (const char *)(uintptr_t)(XIP_BASE + image_off + voff);
+    uint32_t room = image_size - voff;
+    int i = 0;
+    for (; i < vn - 1 && (uint32_t)i < room && v[i] > ' '; i++) ver[i] = v[i];
+    ver[i] = 0;
+    if (!ver[0]) { ver[0] = '0'; ver[1] = 0; }
+}
 static void handle_line(const char *cmd) {
     char name[MOTE_STORE_NAME_MAX]; unsigned size;
     if (strcmp(cmd, "PING") == 0) {
-        char b[24]; snprintf(b, sizeof b, "MOTE %d\n", MOTE_USB_PROTO); cdc_say(b);
+        char b[40]; snprintf(b, sizeof b, "MOTE %d ABI %d\n", MOTE_USB_PROTO, MOTE_ABI_VERSION); cdc_say(b);
     } else if (strcmp(cmd, "LIST") == 0) {
-        char b[48];
+        char b[112];
         for (int i = 0; i < mote_store_count(); i++) {
-            snprintf(b, sizeof b, "%d %s\n", i, mote_store_get(i)->name); cdc_say(b);
+            const MoteStoreEntry *e = mote_store_get(i);
+            char ver[16]; int abi;
+            store_read_meta(e->offset, e->size, ver, sizeof ver, &abi);
+            snprintf(b, sizeof b, "%d %s %s %d\n", i, e->name, ver, abi); cdc_say(b);
         }
         cdc_say("OK\n");
     } else if (sscanf(cmd, "PUT %19s %u", name, &size) == 2) {
